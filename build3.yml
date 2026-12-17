@@ -1,0 +1,115 @@
+name: Build Chess Helper native
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write project files
+        run: |
+          cat > "settings.gradle.kts" <<'PROJEOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "ChessHelper"
+          include(":app")
+          PROJEOF
+          cat > "build.gradle.kts" <<'PROJEOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          PROJEOF
+          cat > "gradle.properties" <<'PROJEOF'
+          org.gradle.jvmargs=-Xmx3g
+          android.useAndroidX=false
+          PROJEOF
+          mkdir -p "app"
+          cat > "app/build.gradle.kts" <<'PROJEOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.chessoverlay.app"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.chessoverlay.app"
+                  minSdk = 30
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+              packaging {
+                  jniLibs {
+                      useLegacyPackaging = true
+                      keepDebugSymbols += setOf("**/*.so")
+                  }
+              }
+          }
+          PROJEOF
+          mkdir -p "app/src/main"
+          cat > "app/src/main/AndroidManifest.xml" <<'PROJEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <application
+                  android:allowBackup="false"
+                  android:extractNativeLibs="true"
+                  android:label="Chess Helper"
+                  android:theme="@android:style/Theme.DeviceDefault.Light">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".OverlayService"
+                      android:exported="false"
+                      android:foregroundServiceType="mediaProjection" />
+              </application>
+          </manifest>
+          PROJEOF
+          mkdir -p app/src/main/java/com/chessoverlay/app
+          cp OverlayService.kt app/src/main/java/com/chessoverlay/app/OverlayService.kt
+          cp MainActivity.kt app/src/main/java/com/chessoverlay/app/MainActivity.kt
+      - name: Download native Stockfish
+        run: |
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          curl -fL --retry 3 -o sf.tar.gz https://github.com/official-stockfish/Stockfish/releases/download/sf_19/stockfish-android-arm64-universal.tar.gz
+          tar xzf sf.tar.gz stockfish/stockfish-android-arm64-universal
+          cp stockfish/stockfish-android-arm64-universal app/src/main/jniLibs/arm64-v8a/libstockfish.so
+          ls -l app/src/main/jniLibs/arm64-v8a
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Create release with APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l app/build/outputs/apk/debug/
+          gh release create "native-${{ github.run_number }}" app/build/outputs/apk/debug/app-debug.apk --repo "${{ github.repository }}" --title "Chess Helper native build ${{ github.run_number }}" --notes "Debug APK"
