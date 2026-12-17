@@ -1,0 +1,203 @@
+name: Build Chess Helper v2
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write project files
+        run: |
+          cat > "settings.gradle.kts" <<'PROJEOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "ChessHelper"
+          include(":app")
+          PROJEOF
+          cat > "build.gradle.kts" <<'PROJEOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          PROJEOF
+          cat > "gradle.properties" <<'PROJEOF'
+          org.gradle.jvmargs=-Xmx3g
+          android.useAndroidX=false
+          PROJEOF
+          mkdir -p "app"
+          cat > "app/build.gradle.kts" <<'PROJEOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.chessoverlay.app"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.chessoverlay.app"
+                  minSdk = 30
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          PROJEOF
+          mkdir -p "app/src/main"
+          cat > "app/src/main/AndroidManifest.xml" <<'PROJEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <application
+                  android:allowBackup="false"
+                  android:label="Chess Helper"
+                  android:theme="@android:style/Theme.DeviceDefault.Light">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".OverlayService"
+                      android:exported="false"
+                      android:foregroundServiceType="mediaProjection" />
+              </application>
+          </manifest>
+          PROJEOF
+          mkdir -p "app/src/main/java/com/chessoverlay/app"
+          cat > "app/src/main/java/com/chessoverlay/app/MainActivity.kt" <<'PROJEOF'
+          package com.chessoverlay.app
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Intent
+          import android.media.projection.MediaProjectionManager
+          import android.net.Uri
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import android.widget.Toast
+
+          class MainActivity : Activity() {
+              private val reqCapture = 42
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val pad = (20 * resources.displayMetrics.density).toInt()
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setPadding(pad, pad, pad, pad)
+
+                  val info = TextView(this)
+                  info.textSize = 15f
+                  info.text = "Chess Helper (sirf practice / bots / apni games ke liye)\n\n" +
+                      "1. Pehle overlay permission dein.\n" +
+                      "2. Phir Start dabayein aur screen capture allow karein.\n" +
+                      "3. Chess app kholein. Floating panel dikhega.\n" +
+                      "4. Sirf EK baar: naye game ki START position par Setup dabayein aur board ke corner se corner drag karein. App pieces ki shakal seekh leti hai.\n" +
+                      "5. Uske baad kisi bhi position par Best move dabayein. App board khud dhoondti hai, kis ki baari hai khud pehchanti hai, aur arrow dikhati hai.\n\n" +
+                      "Agar galat detect ho to panel ke Neeche / Chaal buttons se White ya Black manually chunein."
+                  root.addView(info)
+
+                  root.addView(makeBtn("1. Overlay permission") {
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                  })
+                  root.addView(makeBtn("2. Start") {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                      if (!Settings.canDrawOverlays(this)) {
+                          Toast.makeText(this, "Pehle overlay permission dein", Toast.LENGTH_LONG).show()
+                      } else {
+                          val mpm = getSystemService(MediaProjectionManager::class.java)
+                          startActivityForResult(mpm.createScreenCaptureIntent(), reqCapture)
+                      }
+                  })
+                  root.addView(makeBtn("Band karein") {
+                      stopService(Intent(this, OverlayService::class.java))
+                  })
+
+                  val sv = ScrollView(this)
+                  sv.addView(root)
+                  setContentView(sv)
+              }
+
+              private fun makeBtn(label: String, action: () -> Unit): Button {
+                  val b = Button(this)
+                  b.text = label
+                  b.isAllCaps = false
+                  b.setOnClickListener { action() }
+                  return b
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == reqCapture && resultCode == RESULT_OK && data != null) {
+                      val i = Intent(this, OverlayService::class.java)
+                      i.putExtra("code", resultCode)
+                      i.putExtra("data", data)
+                      startForegroundService(i)
+                      Toast.makeText(this, "Chalu ho gaya. Ab chess app kholein.", Toast.LENGTH_LONG).show()
+                      moveTaskToBack(true)
+                  }
+              }
+          }
+          PROJEOF
+          mkdir -p "app/src/main/assets"
+          cat > "app/src/main/assets/engine.html" <<'PROJEOF'
+          <html><body><script>
+          var w = null;
+          try {
+            w = new Worker('stockfish.js');
+            w.onmessage = function(e) { Android.onLine(String(e.data)); };
+            w.onerror = function(e) { Android.onLine('ERR worker'); };
+            w.postMessage('uci');
+          } catch (e) { Android.onLine('ERR ' + e); }
+          function send(c) { if (w) w.postMessage(c); }
+          </script></body></html>
+          PROJEOF
+          mkdir -p app/src/main/java/com/chessoverlay/app
+          cp OverlayService.kt app/src/main/java/com/chessoverlay/app/OverlayService.kt
+      - name: Download Stockfish engine
+        run: |
+          curl -fL --retry 3 -o app/src/main/assets/stockfish.js https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js
+          ls -l app/src/main/assets
+          test "$(stat -c%s app/src/main/assets/stockfish.js)" -gt 100000
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChessHelper-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Create release with APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "app-${{ github.run_number }}" app/build/outputs/apk/debug/app-debug.apk --repo "${{ github.repository }}" --title "Chess Helper v2 build ${{ github.run_number }}" --notes "Debug APK"
